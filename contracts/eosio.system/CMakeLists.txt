@@ -15,6 +15,10 @@ add_contract(
   ${CMAKE_CURRENT_SOURCE_DIR}/src/limit_auth_changes.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/block_info.cpp)
 
+if(SYSTEM_ENABLE_PQ)
+  target_compile_definitions(eosio.system PRIVATE SYSTEM_ENABLE_PQ)
+endif()
+
 if(SYSTEM_CONFIGURABLE_WASM_LIMITS)
   target_compile_definitions(eosio.system PUBLIC SYSTEM_CONFIGURABLE_WASM_LIMITS)
 endif()

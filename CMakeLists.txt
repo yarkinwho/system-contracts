@@ -25,6 +25,8 @@ option(SYSTEM_CONFIGURABLE_WASM_LIMITS
 option(SYSTEM_BLOCKCHAIN_PARAMETERS
        "Enables use of the host functions activated by the BLOCKCHAIN_PARAMETERS protocol feature" ON)
 
+option(SYSTEM_ENABLE_PQ "Require a PQ-enabled CDT and enable PQ contract tests" OFF)
+
 option(SYSTEM_ENABLE_SPRING_VERSION_CHECK
       "Enables a configure-time check that the version of Spring's tester library is compatible with this project's unit tests" ON)
 
@@ -37,6 +39,8 @@ ExternalProject_Add(
   BINARY_DIR ${CMAKE_BINARY_DIR}/contracts
   CMAKE_ARGS -DCMAKE_BUILD_TYPE=Release
              -DCMAKE_TOOLCHAIN_FILE=${CDT_ROOT}/lib/cmake/cdt/CDTWasmToolchain.cmake
+             -Dcdt_DIR=${cdt_DIR}
+             -DSYSTEM_ENABLE_PQ=${SYSTEM_ENABLE_PQ}
              -DSYSTEM_CONFIGURABLE_WASM_LIMITS=${SYSTEM_CONFIGURABLE_WASM_LIMITS}
              -DSYSTEM_BLOCKCHAIN_PARAMETERS=${SYSTEM_BLOCKCHAIN_PARAMETERS}
   UPDATE_COMMAND ""

@@ -5,6 +5,7 @@ function usage() {
   printf "Usage: $0 OPTION...
   -c DIR      Path to CDT installation/build directory. (Optional if using CDT installled at standard system location.)
   -l DIR      Path to Spring build directory. Optional, but must be specified to build tests.
+  -q          Require PQ support in the selected CDT and enable PQ contract tests.
   -p NUM      Override the number of CPU cores used for building.
   -h          Print this help menu.
   \\n" "$0" 1>&2
@@ -12,10 +13,11 @@ function usage() {
 }
 
 BUILD_TESTS=OFF
+SYSTEM_ENABLE_PQ=OFF
 CPU_OVERRIDE=""
 
 if [ $# -ne 0 ]; then
-  while getopts "c:l:p:h" opt; do
+  while getopts "c:l:p:qh" opt; do
     case "${opt}" in
       c )
         CDT_INSTALL_DIR=$(realpath $OPTARG)
@@ -23,6 +25,9 @@ if [ $# -ne 0 ]; then
       l )
         SPRING_BUILD_DIR=$(realpath $OPTARG)
         BUILD_TESTS=ON
+      ;;
+      q )
+        SYSTEM_ENABLE_PQ=ON
       ;;
       p )
         CPU_OVERRIDE="$OPTARG"
@@ -84,6 +89,6 @@ NC='\033[0m'
 CPU_CORES=${CPU_OVERRIDE:-$(getconf _NPROCESSORS_ONLN)}
 mkdir -p build
 pushd build &> /dev/null
-cmake -DBUILD_TESTS=${BUILD_TESTS} ${SPRING_DIR_CMAKE_OPTION} ${CDT_DIR_CMAKE_OPTION} ../
+cmake -DSYSTEM_ENABLE_PQ=${SYSTEM_ENABLE_PQ} -DBUILD_TESTS=${BUILD_TESTS} ${SPRING_DIR_CMAKE_OPTION} ${CDT_DIR_CMAKE_OPTION} ../
 make -j $CPU_CORES
 popd &> /dev/null

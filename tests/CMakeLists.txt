@@ -35,6 +35,13 @@ enable_testing()
 # build unit test executable
 file(GLOB UNIT_TESTS "*.cpp" "*.hpp") # find all unit test suites
 add_eosio_test_executable(unit_test ${UNIT_TESTS}) # build unit tests as one executable
+if(SYSTEM_ENABLE_PQ)
+  file(GLOB PQ_TESTS "pq/*.cpp")
+  add_eosio_test(pq_unit_test main.cpp ${PQ_TESTS})
+  target_include_directories(pq_unit_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+  add_dependencies(pq_unit_test contracts_project)
+endif()
+
 # mark test suites for execution
 foreach(TEST_SUITE ${UNIT_TESTS}) # create an independent target for each test suite
   execute_process(
