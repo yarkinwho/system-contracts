@@ -31,6 +31,17 @@ icon: @ICON_BASE_URL@/@ACCOUNT_ICON_URI@
 
 Delete the {{permission}} permission of {{account}}.
 
+<h1 class="contract">delpqkey</h1>
+
+---
+spec_version: "0.2.0"
+title: Remove a PQ Finalizer Key
+summary: 'Remove key {{nowrap key_id}} for {{nowrap account}}'
+icon: @ICON_BASE_URL@/@ADMIN_ICON_URI@
+---
+
+Remove the registration of key {{key_id}} for {{account}}. This action does not change any finalizer policy.
+
 <h1 class="contract">linkauth</h1>
 
 ---
@@ -60,6 +71,17 @@ owner permission with authority:
 
 active permission with authority:
 {{to_json active}}
+
+<h1 class="contract">regpqkey</h1>
+
+---
+spec_version: "0.2.0"
+title: Register a PQ Finalizer Key
+summary: 'Register key {{nowrap key_id}} for {{nowrap account}}'
+icon: @ICON_BASE_URL@/@ADMIN_ICON_URI@
+---
+
+{{account}} registers a finalizer key and proves possession of its private key. Registration does not change the current policy.
 
 <h1 class="contract">reqactivated</h1>
 
@@ -127,6 +149,17 @@ icon: @ICON_BASE_URL@/@ADMIN_ICON_URI@
 
 {{$action.account}} sets system parameters to:
 {{to_json params}}
+
+<h1 class="contract">setpqfin</h1>
+
+---
+spec_version: "0.2.0"
+title: Propose a PQ Finalizer Policy
+summary: 'Propose a finalizer policy with threshold {{nowrap threshold}}'
+icon: @ICON_BASE_URL@/@ADMIN_ICON_URI@
+---
+
+Propose the listed finalizers with voting threshold {{threshold}}. All members must use registered keys of the same algorithm.
 
 <h1 class="contract">setpriv</h1>
 
