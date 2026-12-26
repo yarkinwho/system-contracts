@@ -9,6 +9,10 @@ option(SYSTEM_BLOCKCHAIN_PARAMETERS
        "Enables use of the host functions activated by the BLOCKCHAIN_PARAMETERS protocol feature" ON)
 
 option(SYSTEM_ENABLE_PQ "Require a PQ-enabled CDT" OFF)
+option(SYSTEM_ENABLE_PQ_FINALITY "Enable PQ finalizer registration and elections in eosio.system" OFF)
+if(SYSTEM_ENABLE_PQ_FINALITY)
+  set(SYSTEM_ENABLE_PQ ON)
+endif()
 
 find_package(cdt)
 

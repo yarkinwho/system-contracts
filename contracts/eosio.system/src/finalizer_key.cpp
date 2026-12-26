@@ -1,6 +1,9 @@
 #include <eosio.system/eosio.system.hpp>
 
 #include <eosio/eosio.hpp>
+#ifdef SYSTEM_ENABLE_PQ_FINALITY
+#include <eosio/crypto_pq_ext.hpp>
+#endif
 
 namespace eosiosystem {
    finalizer_auth_info::finalizer_auth_info(const finalizer_info& finalizer)
@@ -17,28 +20,56 @@ namespace eosiosystem {
       return !get_last_proposed_finalizers().empty();
    }
 
-   // Validates finalizer_key in text form and returns a binary form
-   eosio::bls_g1 to_binary(const std::string& finalizer_key) {
-      check(finalizer_key.compare(0, 7, "PUB_BLS") == 0, "finalizer key does not start with PUB_BLS: " + finalizer_key);
-      return eosio::decode_bls_public_key_to_g1(finalizer_key);
+   uint64_t system_contract::get_finalizer_algorithm() const {
+      return finalizer_config_singleton( get_self(), get_self().value ).get_or_default().algorithm;
    }
 
-   // Returns hash of finalizer_key in binary format
-   static eosio::checksum256 get_finalizer_key_hash(const eosio::bls_g1& finalizer_key_binary) {
-      return eosio::sha256(finalizer_key_binary.data(), finalizer_key_binary.size());
+   // Preserve the original BLS tables. Each PQ format has an independent set of keys.
+   uint64_t system_contract::finalizer_scope( uint64_t algorithm ) const {
+      return algorithm == 0 ? get_self().value : algorithm;
    }
 
-   // Returns hash of finalizer_key in text format
-   static eosio::checksum256 get_finalizer_key_hash(const std::string& finalizer_key) {
-      const auto fin_key_g1 = to_binary(finalizer_key);
-      return get_finalizer_key_hash(fin_key_g1);
+   struct decoded_finalizer_key {
+      uint64_t          algorithm;
+      std::vector<char> data;
+   };
+
+   static decoded_finalizer_key decode_finalizer_key( const std::string& key ) {
+#ifdef SYSTEM_ENABLE_PQ_FINALITY
+      if( key.compare(0, 4, "PUB_") == 0 && key.compare(0, 7, "PUB_BLS") != 0 ) {
+         auto pq = eosio::decode_pq_finalizer_key( key );
+         return { pq.format, std::move(pq.data) };
+      }
+#endif
+      check( key.compare(0, 7, "PUB_BLS") == 0, "finalizer key does not start with PUB_BLS: " + key );
+      const auto g1 = eosio::decode_bls_public_key_to_g1( key );
+      return { 0, {g1.begin(), g1.end()} };
+   }
+
+   static bool verify_finalizer_proof( name account, const decoded_finalizer_key& key, const std::string& proof ) {
+#ifdef SYSTEM_ENABLE_PQ_FINALITY
+      if( key.algorithm != 0 ) {
+         const auto signature = eosio::decode_pq_finalizer_proof( key.algorithm, proof );
+         switch( key.algorithm ) {
+            case 1: return eosio::verify_mldsa87_finalizer_key( account.value, key.data, signature );
+            case 2: return eosio::verify_falcon1024_finalizer_key( account.value, key.data, signature );
+            case 3: return eosio::verify_mldsa65_finalizer_key( account.value, key.data, signature );
+            case 4: return eosio::verify_falcon512_finalizer_key( account.value, key.data, signature );
+            default: return false;
+         }
+      }
+#endif
+      check( proof.compare(0, 7, "SIG_BLS") == 0, "proof of possession signature does not start with SIG_BLS: " + proof );
+      eosio::bls_g1 g1;
+      std::copy( key.data.begin(), key.data.end(), g1.begin() );
+      return eosio::bls_pop_verify( g1, eosio::decode_bls_signature_to_g2(proof) );
    }
 
    // Validates finalizer and returns the iterator to finalizers table
-   finalizers_table::const_iterator system_contract::get_finalizer_itr( const name& finalizer_name ) const {
+   finalizers_table::const_iterator system_contract::get_finalizer_itr( const finalizers_table& finalizers, const name& finalizer_name ) const {
       // Check finalizer has registered keys
-      auto finalizer_itr = _finalizers.find(finalizer_name.value);
-      check( finalizer_itr != _finalizers.end(), "finalizer " + finalizer_name.to_string() + " has not registered any finalizer keys" );
+      auto finalizer_itr = finalizers.find(finalizer_name.value);
+      check( finalizer_itr != finalizers.end(), "finalizer " + finalizer_name.to_string() + " has not registered any finalizer keys" );
       check( finalizer_itr->finalizer_key_count > 0, "finalizer " + finalizer_name.to_string() + "  must have at least one registered finalizer keys, has " + std::to_string(finalizer_itr->finalizer_key_count) );
 
       return finalizer_itr;
@@ -48,7 +79,8 @@ namespace eosiosystem {
    // from `proposed_finalizers` and calls eosio::set_finalizers host function
    // Note: this function may never fail, as it can be called by update_elected_producers,
    // and in turn by onblock.
-   void system_contract::set_proposed_finalizers( std::vector<finalizer_auth_info> proposed_finalizers ) {
+   void system_contract::set_proposed_finalizers( std::vector<finalizer_auth_info> proposed_finalizers, uint64_t algorithm,
+                                                   const checksum256* policy_digest ) {
       // Sort proposed_finalizers by finalizer key ID
       std::sort( proposed_finalizers.begin(), proposed_finalizers.end(), []( const finalizer_auth_info& lhs, const finalizer_auth_info& rhs ) {
          return lhs.key_id < rhs.key_id;
@@ -56,7 +88,7 @@ namespace eosiosystem {
 
       // Compare with last_proposed_finalizers to see if finalizers have changed.
       const auto& last_proposed_finalizers = get_last_proposed_finalizers();
-      if( proposed_finalizers == last_proposed_finalizers ) {
+      if( !policy_digest && proposed_finalizers == last_proposed_finalizers ) {
          // Finalizer policy has not changed. Do not proceed.
          return;
       }
@@ -74,8 +106,23 @@ namespace eosiosystem {
          .finalizers = std::move(finalizer_authorities)
       };
 
-      // Call host function
-      eosio::set_finalizers(std::move(fin_policy)); // call host function
+#ifdef SYSTEM_ENABLE_PQ_FINALITY
+      if( policy_digest ) {
+         const auto data = eosio::pack( std::make_tuple(get_finalizer_algorithm(), algorithm, fin_policy) );
+         check( eosio::sha256(data.data(), data.size()) == *policy_digest, "finalizer policy changed since approval" );
+      }
+
+      switch( algorithm ) {
+         case 0: eosio::set_finalizers( fin_policy ); break;
+         case 1: eosio::set_finalizers_mldsa87( fin_policy ); break;
+         case 2: eosio::set_finalizers_falcon1024( fin_policy ); break;
+         case 3: eosio::set_finalizers_mldsa65( fin_policy ); break;
+         case 4: eosio::set_finalizers_falcon512( fin_policy ); break;
+         default: check( false, "unknown finalizer algorithm" );
+      }
+#else
+      eosio::set_finalizers( fin_policy );
+#endif
 
       // Store last proposed policy in both cache and DB table
       auto itr = _last_prop_finalizers.begin();
@@ -102,7 +149,7 @@ namespace eosiosystem {
       if( !_last_prop_finalizers_cached.has_value() ) {
          const auto finalizers_itr = _last_prop_finalizers.begin();
          if( finalizers_itr == _last_prop_finalizers.end() ) {
-            _last_prop_finalizers_cached = {};
+            _last_prop_finalizers_cached.emplace();
          } else {
             _last_prop_finalizers_cached = finalizers_itr->last_proposed_finalizers;
          }
@@ -150,10 +197,11 @@ namespace eosiosystem {
       // being a proposer and also have an active finalizer key.
       // The number of the producers must be equal to the number of producers
       // in the last_producer_schedule.
+      finalizers_table finalizers( get_self(), get_self().value );
       auto idx = _producers.get_index<"prototalvote"_n>();
       for( auto it = idx.cbegin(); it != idx.cend() && proposed_finalizers.size() < _gstate.last_producer_schedule_size && 0 < it->total_votes && it->active(); ++it ) {
-         auto finalizer = _finalizers.find( it->owner.value );
-         if( finalizer == _finalizers.end() ) {
+         auto finalizer = finalizers.find( it->owner.value );
+         if( finalizer == finalizers.end() ) {
             // The producer is not in finalizers table, indicating it does not have an
             // active registered finalizer key. Try next one.
             continue;
@@ -170,9 +218,44 @@ namespace eosiosystem {
       check( proposed_finalizers.size() == _gstate.last_producer_schedule_size,
             "not enough top producers have registered finalizer keys, has " + std::to_string(proposed_finalizers.size()) + ", require " + std::to_string(_gstate.last_producer_schedule_size) );
 
-      set_proposed_finalizers(std::move(proposed_finalizers));
+      set_proposed_finalizers( std::move(proposed_finalizers), 0 );
       check( is_savanna_consensus(), "switching to Savanna failed" );
    }
+
+#ifdef SYSTEM_ENABLE_PQ_FINALITY
+   void system_contract::setfinalgo( uint64_t algorithm, const checksum256& policy_digest ) {
+      require_auth( get_self() );
+      check( algorithm >= 1 && algorithm <= 4, "expected a PQ finalizer algorithm" );
+      finalizer_config_singleton config( get_self(), get_self().value );
+      const auto current = config.get_or_default();
+      check( algorithm != current.algorithm, "finalizer algorithm already selected" );
+      const auto slot = eosio::current_block_time().slot;
+      check( slot != current.switch_slot, "finalizer algorithm already changed in this block" );
+
+      // Change keys only. Membership changes belong to the regular election.
+      const auto& last = get_last_proposed_finalizers();
+      const auto producers = eosio::get_active_producers();
+      check( !last.empty() && producers.size() == last.size() && producers.size() == _gstate.last_producer_schedule_size,
+             "waiting for a stable elected committee" );
+
+      finalizers_table finalizers( get_self(), finalizer_scope(algorithm) );
+      std::vector<finalizer_auth_info> proposed;
+      proposed.reserve( producers.size() );
+      for( const auto& producer : producers ) {
+         const auto bp = _producers.find( producer.value );
+         check( bp != _producers.end() && bp->active() && bp->total_votes > 0, "producer is no longer eligible" );
+         const auto description = producer.to_string();
+         check( std::any_of( last.begin(), last.end(), [&]( const auto& entry ) {
+            return entry.fin_authority.description == description;
+         }), "waiting for a stable elected committee" );
+         const auto& key = finalizers.get( producer.value, "missing target key for an elected producer" );
+         proposed.emplace_back( key );
+      }
+
+      set_proposed_finalizers( std::move(proposed), algorithm, &policy_digest );
+      config.set( {algorithm, slot}, get_self() );
+   }
+#endif
 
    /*
     * Action to register a finalizer key
@@ -188,35 +271,31 @@ namespace eosiosystem {
       auto producer = _producers.find( finalizer_name.value );
       check( producer != _producers.end(), "finalizer " + finalizer_name.to_string() + " is not a registered producer");
 
-      // Basic signature format check
-      check(proof_of_possession.compare(0, 7, "SIG_BLS") == 0, "proof of possession signature does not start with SIG_BLS: " + proof_of_possession);
+      const auto key = decode_finalizer_key( finalizer_key );
+      const auto scope = finalizer_scope( key.algorithm );
+      finalizer_keys_table keys( get_self(), scope );
+      finalizers_table finalizers( get_self(), scope );
+      const auto idx = keys.get_index<"byfinkey"_n>();
+      const auto hash = eosio::sha256( key.data.data(), key.data.size() );
+      check( idx.find(hash) == idx.end(), "duplicate finalizer key: " + finalizer_key );
+      check( verify_finalizer_proof(finalizer_name, key, proof_of_possession), "proof of possession check failed" );
 
-      // Convert to binary form. The validity will be checked during conversion.
-      const auto fin_key_g1 = to_binary(finalizer_key);
-      const auto pop_g2 = eosio::decode_bls_signature_to_g2(proof_of_possession);
-
-      // Duplication check across all registered keys
-      const auto idx = _finalizer_keys.get_index<"byfinkey"_n>();
-      const auto hash = get_finalizer_key_hash(fin_key_g1);
-      check(idx.find(hash) == idx.end(), "duplicate finalizer key: " + finalizer_key);
-
-      // Proof of possession check
-      check(eosio::bls_pop_verify(fin_key_g1, pop_g2), "proof of possession check failed");
-
-      // Insert the finalizer key into finalyzer_keys table
-      const auto finalizer_key_itr = _finalizer_keys.emplace( finalizer_name, [&]( auto& k ) {
+      // Insert the finalizer key into the registration table
+      const auto finalizer_key_itr = keys.emplace( finalizer_name, [&]( auto& k ) {
          k.id                   = get_next_finalizer_key_id();
          k.finalizer_name       = finalizer_name;
-         k.finalizer_key        = finalizer_key;
-         k.finalizer_key_binary = { fin_key_g1.begin(), fin_key_g1.end() };
+         // Preserve the original text for BLS. PQ lookups use the binary key.
+         if( key.algorithm == 0 )
+            k.finalizer_key = finalizer_key;
+         k.finalizer_key_binary = key.data;
       });
 
       // Update finalizers table
-      auto finalizer = _finalizers.find(finalizer_name.value);
-      if( finalizer == _finalizers.end() ) {
+      auto finalizer = finalizers.find(finalizer_name.value);
+      if( finalizer == finalizers.end() ) {
          // This is the first time the finalizer registering a finalizer key,
          // mark the key active
-         _finalizers.emplace( finalizer_name, [&]( auto& f ) {
+         finalizers.emplace( finalizer_name, [&]( auto& f ) {
             f.finalizer_name       = finalizer_name;
             f.active_key_id        = finalizer_key_itr->id;
             f.active_key_binary    = finalizer_key_itr->finalizer_key_binary;
@@ -224,7 +303,7 @@ namespace eosiosystem {
          });
       } else {
          // Update finalizer_key_count
-         _finalizers.modify( finalizer, same_payer, [&]( auto& f ) {
+         finalizers.modify( finalizer, same_payer, [&]( auto& f ) {
             ++f.finalizer_key_count;
          });
       }
@@ -239,11 +318,15 @@ namespace eosiosystem {
    void system_contract::actfinkey( const name& finalizer_name, const std::string& finalizer_key ) {
       require_auth( finalizer_name );
 
-      const auto finalizer = get_finalizer_itr(finalizer_name);
+      const auto key = decode_finalizer_key( finalizer_key );
+      const auto scope = finalizer_scope( key.algorithm );
+      finalizer_keys_table keys( get_self(), scope );
+      finalizers_table finalizers( get_self(), scope );
+      const auto finalizer = get_finalizer_itr( finalizers, finalizer_name );
 
       // Check the key is registered
-      const auto idx = _finalizer_keys.get_index<"byfinkey"_n>();
-      const auto hash = get_finalizer_key_hash(finalizer_key);
+      const auto idx = keys.get_index<"byfinkey"_n>();
+      const auto hash = eosio::sha256( key.data.data(), key.data.size() );
       const auto finalizer_key_itr = idx.find(hash);
       check(finalizer_key_itr != idx.end(), "finalizer key was not registered: " + finalizer_key);
 
@@ -256,10 +339,13 @@ namespace eosiosystem {
       const auto active_key_id = finalizer->active_key_id;
 
       // Mark the finalizer key as active by updating finalizer's information in finalizers table
-      _finalizers.modify( finalizer, same_payer, [&]( auto& f ) {
+      finalizers.modify( finalizer, same_payer, [&]( auto& f ) {
          f.active_key_id      = finalizer_key_itr->id;
          f.active_key_binary  = finalizer_key_itr->finalizer_key_binary;
       });
+
+      if( key.algorithm != get_finalizer_algorithm() )
+         return;
 
       const auto& last_proposed_finalizers = get_last_proposed_finalizers();
       if( last_proposed_finalizers.empty() ) {
@@ -276,13 +362,17 @@ namespace eosiosystem {
       // active. Replace the existing entry in last_proposed_finalizers with
       // the information of finalizer_key just activated and call set_proposed_finalizers immediately
       if( itr != last_proposed_finalizers.end() && itr->key_id == active_key_id ) {
+         // A block records only the last proposal. Preserve the policy approved by setfinalgo.
+         const auto config = finalizer_config_singleton( get_self(), get_self().value ).get_or_default();
+         check( config.switch_slot != eosio::current_block_time().slot, "finalizer algorithm already changed in this block" );
+
          auto proposed_finalizers = last_proposed_finalizers;
          auto& matching_entry = proposed_finalizers[itr - last_proposed_finalizers.begin()];
 
          matching_entry.key_id = finalizer_key_itr->id;
          matching_entry.fin_authority.public_key = finalizer_key_itr->finalizer_key_binary;
 
-         set_proposed_finalizers(std::move(proposed_finalizers));
+         set_proposed_finalizers( std::move(proposed_finalizers), key.algorithm );
       }
    }
 
@@ -296,11 +386,15 @@ namespace eosiosystem {
    void system_contract::delfinkey( const name& finalizer_name, const std::string& finalizer_key ) {
       require_auth( finalizer_name );
 
-      auto finalizer = get_finalizer_itr(finalizer_name);
+      const auto key = decode_finalizer_key( finalizer_key );
+      const auto scope = finalizer_scope( key.algorithm );
+      finalizer_keys_table keys( get_self(), scope );
+      finalizers_table finalizers( get_self(), scope );
+      const auto finalizer = get_finalizer_itr( finalizers, finalizer_name );
 
       // Check the key is registered
-      auto idx = _finalizer_keys.get_index<"byfinkey"_n>();
-      auto hash = get_finalizer_key_hash(finalizer_key);
+      auto idx = keys.get_index<"byfinkey"_n>();
+      auto hash = eosio::sha256( key.data.data(), key.data.size() );
       auto fin_key_itr = idx.find(hash);
       check(fin_key_itr != idx.end(), "finalizer key was not registered: " + finalizer_key);
 
@@ -311,13 +405,21 @@ namespace eosiosystem {
          check( finalizer->finalizer_key_count == 1, "cannot delete an active key unless it is the last registered finalizer key, has " + std::to_string(finalizer->finalizer_key_count) + " keys");
       }
 
+      // A registration can outlive its selection, but must not disappear from the latest PQ proposal.
+      if( key.algorithm != 0 && key.algorithm == get_finalizer_algorithm() ) {
+         const auto& last = get_last_proposed_finalizers();
+         check( std::none_of( last.begin(), last.end(), [&]( const auto& entry ) {
+            return entry.key_id == fin_key_itr->id;
+         }), "cannot delete a key in the last proposed finalizer policy" );
+      }
+
       // Update finalizers table
       if( finalizer->finalizer_key_count == 1 ) {
          // The finalizer does not have any registered keys. Remove it from finalizers table.
-         _finalizers.erase( finalizer );
+         finalizers.erase( finalizer );
       } else {
          // Decrement finalizer_key_count finalizers table
-         _finalizers.modify( finalizer, same_payer, [&]( auto& f ) {
+         finalizers.modify( finalizer, same_payer, [&]( auto& f ) {
             --f.finalizer_key_count;
          });
       }

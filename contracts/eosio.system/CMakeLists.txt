@@ -15,8 +15,17 @@ add_contract(
   ${CMAKE_CURRENT_SOURCE_DIR}/src/limit_auth_changes.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/block_info.cpp)
 
+# A PQ-enabled CDT enlarges public_key even when the optional checks are disabled.
+# regproducer needs several copies of a variant that can hold a 2592-byte key.
+set_property(TARGET eosio.system APPEND_STRING PROPERTY LINK_FLAGS " --stack-size=32768")
+
 if(SYSTEM_ENABLE_PQ)
   target_compile_definitions(eosio.system PRIVATE SYSTEM_ENABLE_PQ)
+endif()
+
+# A contract importing PQ proof verification requires all four finality features.
+if(SYSTEM_ENABLE_PQ_FINALITY)
+  target_compile_definitions(eosio.system PRIVATE SYSTEM_ENABLE_PQ_FINALITY)
 endif()
 
 if(SYSTEM_CONFIGURABLE_WASM_LIMITS)

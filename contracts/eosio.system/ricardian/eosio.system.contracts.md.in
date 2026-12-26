@@ -604,6 +604,17 @@ icon: @ICON_BASE_URL@/@ACCOUNT_ICON_URI@
 
 Deploy compiled contract code to the account {{account}}.
 
+<h1 class="contract">setfinalgo</h1>
+
+---
+spec_version: "0.2.0"
+title: Select the Finalizer Algorithm
+summary: 'Propose finalizer algorithm {{algorithm}} for the current producers'
+icon: @ICON_BASE_URL@/@ADMIN_ICON_URI@
+---
+
+{{$action.account}} selects algorithm {{algorithm}} for future elections and proposes the current producers with their registered keys. The approved policy digest is {{policy_digest}}.
+
 <h1 class="contract">setparams</h1>
 
 ---

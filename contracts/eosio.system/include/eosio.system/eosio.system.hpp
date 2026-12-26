@@ -298,12 +298,20 @@ namespace eosiosystem {
       EOSLIB_SERIALIZE( producer_info2, (owner)(votepay_share)(last_votepay_share_update) )
    };
 
+   struct [[eosio::table("finconfig"), eosio::contract("eosio.system")]] finalizer_config {
+      uint64_t algorithm = 0; // Target policy format. An absent row selects BLS.
+      uint32_t switch_slot = 0;
+
+      EOSLIB_SERIALIZE( finalizer_config, (algorithm)(switch_slot) )
+   };
+   typedef eosio::singleton< "finconfig"_n, finalizer_config > finalizer_config_singleton;
+
    // finalizer_key_info stores information about a finalizer key.
    struct [[eosio::table("finkeys"), eosio::contract("eosio.system")]] finalizer_key_info {
       uint64_t          id;                   // automatically generated ID for the key in the table
       name              finalizer_name;       // name of the finalizer owning the key
-      std::string       finalizer_key;        // finalizer key in base64url format
-      std::vector<char> finalizer_key_binary; // finalizer key in binary format in Affine little endian non-montgomery g1
+      std::string       finalizer_key;        // BLS key in base64url format, empty for PQ keys
+      std::vector<char> finalizer_key_binary; // raw public key in the format selected by the scope
 
       uint64_t    primary_key() const { return id; }
       uint64_t    by_fin_name() const { return finalizer_name.value; }
@@ -326,7 +334,7 @@ namespace eosiosystem {
    struct [[eosio::table("finalizers"), eosio::contract("eosio.system")]] finalizer_info {
       name              finalizer_name;           // finalizer's name
       uint64_t          active_key_id;            // finalizer's active finalizer key's id in finalizer_keys_table, for fast finding key information
-      std::vector<char> active_key_binary;        // finalizer's active finalizer key's binary format in Affine little endian non-montgomery g1
+      std::vector<char> active_key_binary;        // raw public key selected for this algorithm
       uint32_t          finalizer_key_count = 0;  // number of finalizer keys registered by this finalizer
 
       uint64_t primary_key() const { return finalizer_name.value; }
@@ -850,8 +858,6 @@ namespace eosiosystem {
          voters_table             _voters;
          producers_table          _producers;
          producers_table2         _producers2;
-         finalizer_keys_table     _finalizer_keys;
-         finalizers_table         _finalizers;
          last_prop_fins_table     _last_prop_finalizers;
          std::optional<std::vector<finalizer_auth_info>> _last_prop_finalizers_cached;
          fin_key_id_gen_table     _fin_key_id_generator;
@@ -1595,11 +1601,21 @@ namespace eosiosystem {
          [[eosio::action]]
          void switchtosvnn();
 
+#ifdef SYSTEM_ENABLE_PQ_FINALITY
+         /**
+          * Propose a new finalizer algorithm for the current elected producers.
+          * The digest binds the source and target formats and the complete target policy.
+          * Requires the authority of this contract.
+          */
+         [[eosio::action]]
+         void setfinalgo( uint64_t algorithm, const checksum256& policy_digest );
+#endif
+
          /**
           * Action to register a finalizer key by a registered producer.
           * If this was registered before (and still exists) even
           * by other block producers, the registration will fail.
-          * If this is the first registered finalizer key of the producer,
+          * If this is the first registered key for this producer and algorithm,
           * it will also implicitly be marked active.
           * A registered producer can have multiple registered finalizer keys.
           *
@@ -1616,11 +1632,8 @@ namespace eosiosystem {
          void regfinkey( const name& finalizer_name, const std::string& finalizer_key, const std::string& proof_of_possession);
 
          /**
-          * Action to activate a finalizer key. If the finalizer is currently an
-          * active block producer (in top 21), then immediately change Finalizer Policy.
-          * A finalizer may only have one active finalizer key. Activating a
-          * finalizer key implicitly deactivates the previously active finalizer
-          * key of that finalizer.
+          * Select the producer's key for this algorithm. If the replaced key
+          * belongs to the last proposed committee, propose the change immediately.
           *
           * @param finalizer_name - account activating `finalizer_key`,
           * @param finalizer_key - key to be activated.
@@ -1633,8 +1646,8 @@ namespace eosiosystem {
 
          /**
           * Action to delete a finalizer key. An active finalizer key may not be deleted
-          * unless it is the last registered finalizer key. If it is the last one,
-          * it will be deleted.
+          * unless it is the last registered key for its algorithm. A PQ key
+          * referenced by the last proposed committee must be replaced first.
           *
           * @param finalizer_name - account deleting `finalizer_key`,
           * @param finalizer_key - key to be deleted.
@@ -2053,10 +2066,13 @@ namespace eosiosystem {
 
          // defined in finalizer_key.cpp
          bool is_savanna_consensus();
-         void set_proposed_finalizers( std::vector<finalizer_auth_info> finalizers );
+         uint64_t get_finalizer_algorithm() const;
+         uint64_t finalizer_scope( uint64_t algorithm ) const;
+         void set_proposed_finalizers( std::vector<finalizer_auth_info> finalizers, uint64_t algorithm,
+                                       const checksum256* policy_digest = nullptr );
          const std::vector<finalizer_auth_info>& get_last_proposed_finalizers();
          uint64_t get_next_finalizer_key_id();
-         finalizers_table::const_iterator get_finalizer_itr( const name& finalizer_name ) const;
+         finalizers_table::const_iterator get_finalizer_itr( const finalizers_table& finalizers, const name& finalizer_name ) const;
 
          template <auto system_contract::*...Ptrs>
          class registration {

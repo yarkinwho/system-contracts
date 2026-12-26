@@ -37,6 +37,9 @@ file(GLOB UNIT_TESTS "*.cpp" "*.hpp") # find all unit test suites
 add_eosio_test_executable(unit_test ${UNIT_TESTS}) # build unit tests as one executable
 if(SYSTEM_ENABLE_PQ)
   file(GLOB PQ_TESTS "pq/*.cpp")
+  if(SYSTEM_ENABLE_PQ_FINALITY)
+    list(APPEND PQ_TESTS eosio.finalizer_key_tests.cpp pq/finality/eosio.system_finalizer_tests.cpp)
+  endif()
   add_eosio_test(pq_unit_test main.cpp ${PQ_TESTS})
   target_include_directories(pq_unit_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
   add_dependencies(pq_unit_test contracts_project)

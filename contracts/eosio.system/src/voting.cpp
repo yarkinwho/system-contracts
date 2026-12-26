@@ -24,7 +24,31 @@ namespace eosiosystem {
    using eosio::microseconds;
    using eosio::singleton;
 
+#ifdef SYSTEM_ENABLE_PQ
+   // A key accepted for transactions or finality may not be valid for block production.
+   // Check before the authority can reach set_proposed_producers in onblock.
+   static bool supported_block_keys( const eosio::block_signing_authority& authority, bool savanna ) {
+      return std::visit( [&]( const auto& auth ) {
+         for( const auto& entry : auth.keys ) {
+            if( entry.key.index() <= 2 )
+               continue;
+            if( !savanna || !std::holds_alternative<eosio::mldsa87_public_key>(entry.key) )
+               return false;
+
+            const auto mldsa87_block_signatures = eosio::checksum256::make_from_word_sequence<uint64_t>(
+               0x8fad6c76d48c4cbeULL, 0xa52d19b58c071b27ULL, 0x9fc3b0d373bde030ULL, 0x9c809dac6c078827ULL );
+            if( !eosio::is_feature_activated(mldsa87_block_signatures) )
+               return false;
+         }
+         return true;
+      }, authority );
+   }
+#endif
+
    void system_contract::register_producer( const name& producer, const eosio::block_signing_authority& producer_authority, const std::string& url, uint16_t location ) {
+#ifdef SYSTEM_ENABLE_PQ
+      check( supported_block_keys(producer_authority, is_savanna_consensus()), "unsupported block signing key" );
+#endif
       auto prod = _producers.find( producer.value );
       const auto ct = current_time_point();
 
@@ -114,12 +138,24 @@ namespace eosiosystem {
       top_producers.reserve(21);
       proposed_finalizers.reserve(21);
 
-      bool is_savanna = is_savanna_consensus();
+      const bool is_savanna = is_savanna_consensus();
+      const auto algorithm = get_finalizer_algorithm();
+#ifndef SYSTEM_ENABLE_PQ_FINALITY
+      // A build without PQ host functions must never re-propose BLS after a PQ switch.
+      if( algorithm != 0 )
+         return;
+#endif
+      finalizers_table finalizers( get_self(), finalizer_scope(algorithm) );
 
       for( auto it = idx.cbegin(); it != idx.cend() && top_producers.size() < 21 && 0 < it->total_votes && it->active(); ++it ) {
+         auto authority = it->get_producer_authority();
+#ifdef SYSTEM_ENABLE_PQ
+         if( !supported_block_keys(authority, is_savanna) )
+            continue;
+#endif
          if( is_savanna ) {
-            auto finalizer = _finalizers.find( it->owner.value );
-            if( finalizer == _finalizers.end() ) {
+            auto finalizer = finalizers.find( it->owner.value );
+            if( finalizer == finalizers.end() ) {
                // The producer is not in finalizers table, indicating it does not have an
                // active registered finalizer key. Try next one.
                continue;
@@ -136,7 +172,7 @@ namespace eosiosystem {
          top_producers.emplace_back(
             eosio::producer_authority{
                .producer_name = it->owner,
-               .authority     = it->get_producer_authority()
+               .authority     = std::move(authority)
             },
             it->location
          );
@@ -164,7 +200,7 @@ namespace eosiosystem {
       // set_proposed_finalizers() checks if last proposed finalizer policy
       // has not changed, it will not call set_finalizers() host function.
       if( is_savanna ) {
-         set_proposed_finalizers( std::move(proposed_finalizers) );
+         set_proposed_finalizers( std::move(proposed_finalizers), algorithm );
       }
    }
 
